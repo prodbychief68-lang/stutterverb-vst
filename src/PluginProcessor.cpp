@@ -1,182 +1,216 @@
-﻿#include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <cmath>
 
-StutterVerbAudioProcessor::StutterVerbAudioProcessor()
-    : AudioProcessor (BusesProperties()
-        .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
+StutterVerbAudioProcessorEditor::StutterVerbAudioProcessorEditor (StutterVerbAudioProcessor& p)
+    : AudioProcessorEditor (&p), audioProcessor (p)
 {
+    const auto cyan   = juce::Colour (0xff00d2ff);
+    const auto purple = juce::Colour (0xffb24bf3);
+    const auto white  = juce::Colours::white;
+
+    setupKnob (rateSlider,       rateLabel,       "RATE",         cyan);
+    setupKnob (gateSlider,       gateLabel,       "GATE",         cyan);
+    setupKnob (stutterMixSlider, stutterMixLabel, "STUTTER MIX",  cyan);
+
+    setupKnob (sizeSlider,        sizeLabel,        "SIZE",         purple);
+    setupKnob (toneSlider,        toneLabel,        "TONE",         purple);
+    setupKnob (backverbMixSlider, backverbMixLabel, "BACKVERB MIX", purple);
+
+    setupKnob (morphSlider,  morphLabel,  "MORPH",   cyan.interpolatedWith (purple, 0.5f));
+    setupKnob (dryWetSlider, dryWetLabel, "DRY/WET", white);
+    setupKnob (outputSlider, outputLabel, "OUTPUT",  white);
+
+    rateAtt        = std::make_unique<Attachment> (audioProcessor.apvts, "rate", rateSlider);
+    gateAtt        = std::make_unique<Attachment> (audioProcessor.apvts, "gate", gateSlider);
+    stutterMixAtt  = std::make_unique<Attachment> (audioProcessor.apvts, "stutterMix", stutterMixSlider);
+
+    sizeAtt        = std::make_unique<Attachment> (audioProcessor.apvts, "size", sizeSlider);
+    toneAtt        = std::make_unique<Attachment> (audioProcessor.apvts, "tone", toneSlider);
+    backverbMixAtt = std::make_unique<Attachment> (audioProcessor.apvts, "backverbMix", backverbMixSlider);
+
+    morphAtt       = std::make_unique<Attachment> (audioProcessor.apvts, "morph", morphSlider);
+    dryWetAtt      = std::make_unique<Attachment> (audioProcessor.apvts, "dryWet", dryWetSlider);
+    outputAtt      = std::make_unique<Attachment> (audioProcessor.apvts, "output", outputSlider);
+
+    sourceVocalBtn.setRadioGroupId (101);
+    sourceInstrumentBtn.setRadioGroupId (101);
+    sourceVocalBtn.setClickingTogglesState (true);
+    sourceInstrumentBtn.setClickingTogglesState (true);
+    sourceVocalBtn.setToggleState (true, juce::dontSendNotification);
+    sourceVocalBtn.setColour (juce::TextButton::buttonOnColourId, purple);
+    sourceInstrumentBtn.setColour (juce::TextButton::buttonOnColourId, cyan.darker (0.4f));
+    addAndMakeVisible (sourceVocalBtn);
+    addAndMakeVisible (sourceInstrumentBtn);
+
+    captureBtn.setColour (juce::TextButton::buttonColourId, purple);
+    captureBtn.onClick = [this] { audioProcessor.startCapture(); };
+    addAndMakeVisible (captureBtn);
+
+    playBtn.setColour (juce::TextButton::buttonColourId, cyan.darker (0.4f));
+    playBtn.onClick = [this] { audioProcessor.triggerPlayPreview(); };
+    addAndMakeVisible (playBtn);
+
+    previewBtn.setColour (juce::TextButton::buttonColourId, cyan.darker (0.6f));
+    previewBtn.onClick = [this] { audioProcessor.triggerPlayPreview(); };
+    addAndMakeVisible (previewBtn);
+
+    dragToDawBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff232836));
+    dragToDawBtn.onClick = [this] { audioProcessor.triggerPlayPreview(); };
+    addAndMakeVisible (dragToDawBtn);
+
+    setSize (780, 560);
+    startTimerHz (30);
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout StutterVerbAudioProcessor::createParameterLayout()
+void StutterVerbAudioProcessorEditor::setupKnob (juce::Slider& slider, juce::Label& label,
+                                                const juce::String& text, juce::Colour color)
 {
-    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 18);
+    slider.setColour (juce::Slider::rotarySliderFillColourId, color);
+    slider.setColour (juce::Slider::thumbColourId, color.brighter());
+    addAndMakeVisible (slider);
 
-    params.push_back (std::make_unique<juce::AudioParameterInt> ("repeats", "Repeats", 1, 16, 4));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("rate", "Rate (Hz)", 1.0f, 32.0f, 8.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("gate", "Gate", 0.05f, 1.0f, 0.7f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("stutterMix", "Stutter Mix", 0.0f, 1.0f, 0.5f));
-
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("size", "Verb Size", 0.0f, 1.0f, 0.75f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("tone", "Verb Tone", 0.0f, 1.0f, 0.5f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("width", "Verb Width", 0.0f, 1.0f, 1.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("backverbMix", "Backverb Mix", 0.0f, 1.0f, 0.5f));
-
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("morph", "Morph Blend", 0.0f, 1.0f, 0.5f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("dryWet", "Dry / Wet", 0.0f, 1.0f, 0.5f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("output", "Output Gain", 0.0f, 2.0f, 1.0f));
-
-    return { params.begin(), params.end() };
+    label.setText (text, juce::dontSendNotification);
+    label.setJustificationType (juce::Justification::centred);
+    label.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    label.setFont (juce::Font (11.0f, juce::Font::bold));
+    addAndMakeVisible (label);
 }
 
-void StutterVerbAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+void StutterVerbAudioProcessorEditor::timerCallback()
 {
-    currentSampleRate = sampleRate;
-    const int maxSamples = static_cast<int> (sampleRate * 4.0);
-
-    captureBuffer.setSize (2, maxSamples);
-    captureBuffer.clear();
-    backverbBuffer.setSize (2, maxSamples);
-    backverbBuffer.clear();
-
-    juce::dsp::ProcessSpec spec;
-    spec.sampleRate = sampleRate;
-    spec.maximumBlockSize = static_cast<juce::uint32> (samplesPerBlock);
-    spec.numChannels = 2;
-    reverb.prepare (spec);
+    captureBtn.setButtonText (audioProcessor.isCapturing() ? "CAPTURING..." : "CAPTURE");
+    repaint (waveformBounds);
 }
 
-bool StutterVerbAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+void StutterVerbAudioProcessorEditor::drawWaveform (juce::Graphics& g, juce::Rectangle<int> area)
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
-}
+    g.setColour (juce::Colour (0xff12151e));
+    g.fillRoundedRectangle (area.toFloat(), 8.0f);
 
-void StutterVerbAudioProcessor::startCapture()
-{
-    captureBuffer.clear();
-    captureWritePos = 0;
-    capturedLength = 0;
-    capturing.store (true);
-}
+    g.setColour (juce::Colour (0xff2c3347));
+    g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 8.0f, 1.0f);
 
-void StutterVerbAudioProcessor::triggerPlayPreview()
-{
-    if (capturedLength <= 0) return;
+    auto inner = area.reduced (14, 10);
+    float midY = inner.getCentreY();
+    float halfH = inner.getHeight() * 0.44f;
 
-    backverbBuffer.clear();
-    for (int ch = 0; ch < 2; ++ch)
+    // خط الوسط
+    g.setColour (juce::Colour (0xff252b3d));
+    g.drawHorizontalLine (static_cast<int> (midY), static_cast<float> (inner.getX()), static_cast<float> (inner.getRight()));
+
+    // موجة جمالية/تفاعلية كتعكس حالة Capture/Preview
+    const int numPoints = 140;
+    juce::Path waveTop, waveBottom;
+    float phaseShift = audioProcessor.isCapturing() ? 0.35f : 0.0f;
+
+    for (int i = 0; i <= numPoints; ++i)
     {
-        for (int i = 0; i < capturedLength; ++i)
-            backverbBuffer.setSample (ch, i, captureBuffer.getSample (ch, capturedLength - 1 - i));
-    }
+        float normX = static_cast<float> (i) / static_cast<float> (numPoints);
+        float x = inner.getX() + normX * inner.getWidth();
 
-    reverbParams.roomSize = apvts.getRawParameterValue ("size")->load();
-    reverbParams.damping  = 1.0f - apvts.getRawParameterValue ("tone")->load();
-    reverbParams.width    = apvts.getRawParameterValue ("width")->load();
-    reverbParams.wetLevel = 1.0f;
-    reverbParams.dryLevel = 0.0f;
-    reverb.setParameters (reverbParams);
+        float env = std::sin (normX * juce::MathConstants<float>::pi);
+        float amp = env * (0.25f + 0.65f * std::abs (std::sin (normX * 19.0f + phaseShift)))
+                        * (sourceVocalBtn.getToggleState() ? 1.0f : 0.78f);
 
-    juce::dsp::AudioBlock<float> block (backverbBuffer);
-    auto subBlock = block.getSubBlock (0, static_cast<size_t> (capturedLength));
-    juce::dsp::ProcessContextReplacing<float> context (subBlock);
-    reverb.process (context);
+        float yTop = midY - amp * halfH;
+        float yBot = midY + amp * halfH;
 
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        float* data = backverbBuffer.getWritePointer (ch);
-        std::reverse (data, data + capturedLength);
-    }
-
-    playReadPos = 0;
-    stutterCounter = 0;
-    playingPreview.store (true);
-}
-
-void StutterVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
-{
-    juce::ScopedNoDenormals noDenormals;
-
-    const int numSamples = buffer.getNumSamples();
-    const int numChannels = juce::jmin (2, buffer.getNumChannels());
-
-    const float rate       = apvts.getRawParameterValue ("rate")->load();
-    const float gate       = apvts.getRawParameterValue ("gate")->load();
-    const float stutterMix = apvts.getRawParameterValue ("stutterMix")->load();
-    const float backMix    = apvts.getRawParameterValue ("backverbMix")->load();
-    const float morph      = apvts.getRawParameterValue ("morph")->load();
-    const float dryWet     = apvts.getRawParameterValue ("dryWet")->load();
-    const float outGain    = apvts.getRawParameterValue ("output")->load();
-
-    const int sliceLength = juce::jmax (1, static_cast<int> (currentSampleRate / rate));
-
-    for (int i = 0; i < numSamples; ++i)
-    {
-        if (capturing.load())
+        if (i == 0)
         {
-            if (captureWritePos < captureBuffer.getNumSamples())
-            {
-                for (int ch = 0; ch < numChannels; ++ch)
-                    captureBuffer.setSample (ch, captureWritePos, buffer.getSample (ch, i));
-                ++captureWritePos;
-                capturedLength = captureWritePos;
-            }
-            else
-            {
-                capturing.store (false);
-            }
-        }
-
-        if (playingPreview.load() && capturedLength > 0)
-        {
-            const int slicePos = stutterCounter % sliceLength;
-            const bool gateOpen = slicePos < static_cast<int> (sliceLength * gate);
-            ++stutterCounter;
-
-            for (int ch = 0; ch < numChannels; ++ch)
-            {
-                float dry = buffer.getSample (ch, i);
-                float stutSample = gateOpen ? captureBuffer.getSample (ch, slicePos % capturedLength) : 0.0f;
-                float backSample = backverbBuffer.getSample (ch, playReadPos);
-
-                float wet = (stutSample * stutterMix * (1.0f - morph))
-                          + (backSample * backMix * morph);
-
-                buffer.setSample (ch, i, (dry * (1.0f - dryWet) + wet * dryWet) * outGain);
-            }
-
-            if (++playReadPos >= capturedLength)
-                playingPreview.store (false);
+            waveTop.startNewSubPath (x, yTop);
+            waveBottom.startNewSubPath (x, yBot);
         }
         else
         {
-            for (int ch = 0; ch < numChannels; ++ch)
-                buffer.setSample (ch, i, buffer.getSample (ch, i) * outGain);
+            waveTop.lineTo (x, yTop);
+            waveBottom.lineTo (x, yBot);
         }
     }
+
+    g.setColour (juce::Colour (0xff00d2ff));
+    g.strokePath (waveTop, juce::PathStrokeType (2.0f));
+
+    g.setColour (juce::Colour (0xffb24bf3));
+    g.strokePath (waveBottom, juce::PathStrokeType (2.0f));
 }
 
-void StutterVerbAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+void StutterVerbAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    auto state = apvts.copyState();
-    std::unique_ptr<juce::XmlElement> xml (state.createXml());
-    copyXmlToBinary (*xml, destData);
+    g.fillAll (juce::Colour (0xff0e1015));
+
+    // العنوان الفوقاني
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::Font (22.0f, juce::Font::bold));
+    g.drawText ("STUTTERVERB", 24, 14, 300, 28, juce::Justification::left);
+
+    g.setFont (juce::Font (11.0f));
+    g.setColour (juce::Colour (0xff8e95a8));
+    g.drawText ("VOCAL REVERSE REVERB & STUTTER ENGINE", 24, 40, 420, 16, juce::Justification::left);
+
+    g.setFont (juce::Font (11.0f, juce::Font::bold));
+    g.drawText ("SOURCE:", 24, 66, 65, 22, juce::Justification::left);
+
+    // شاشة الـ Waveform
+    drawWaveform (g, waveformBounds);
+
+    // بطاقات الأقسام الثلاثة لتحت
+    g.setColour (juce::Colour (0xff171a22));
+    g.fillRoundedRectangle (20, 242, 236, 296, 10.0f);
+    g.fillRoundedRectangle (272, 242, 236, 296, 10.0f);
+    g.fillRoundedRectangle (524, 242, 236, 296, 10.0f);
+
+    g.setFont (juce::Font (13.0f, juce::Font::bold));
+    g.setColour (juce::Colour (0xff00d2ff));
+    g.drawText ("STUTTER ENGINE", 34, 252, 210, 20, juce::Justification::left);
+
+    g.setColour (juce::Colour (0xffb24bf3));
+    g.drawText ("BACKVERB ENGINE", 286, 252, 210, 20, juce::Justification::left);
+
+    g.setColour (juce::Colours::lightgrey);
+    g.drawText ("MORPH / MASTER", 538, 252, 210, 20, juce::Justification::left);
 }
 
-void StutterVerbAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+void StutterVerbAudioProcessorEditor::resized()
 {
-    std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
-    if (xmlState && xmlState->hasTagName (apvts.state.getType()))
-        apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
-}
+    sourceVocalBtn.setBounds (92, 65, 76, 24);
+    sourceInstrumentBtn.setBounds (174, 65, 96, 24);
 
-juce::AudioProcessorEditor* StutterVerbAudioProcessor::createEditor()
-{
-    return new StutterVerbAudioProcessorEditor (*this);
-}
+    waveformBounds = juce::Rectangle<int> (20, 96, 740, 92);
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new StutterVerbAudioProcessor();
+    captureBtn.setBounds (20, 196, 130, 34);
+    playBtn.setBounds (245, 196, 110, 34);
+    previewBtn.setBounds (365, 196, 110, 34);
+    dragToDawBtn.setBounds (630, 196, 130, 34);
+
+    // STUTTER ENGINE (3 knobs + labels)
+    rateSlider.setBounds (34, 278, 92, 86);
+    rateLabel.setBounds (34, 384, 92, 16);
+
+    gateSlider.setBounds (148, 278, 92, 86);
+    gateLabel.setBounds (148, 384, 92, 16);
+
+    stutterMixSlider.setBounds (92, 412, 92, 86);
+    stutterMixLabel.setBounds (86, 516, 104, 16);
+
+    // BACKVERB ENGINE (3 knobs + labels)
+    sizeSlider.setBounds (286, 278, 92, 86);
+    sizeLabel.setBounds (286, 384, 92, 16);
+
+    toneSlider.setBounds (400, 278, 92, 86);
+    toneLabel.setBounds (400, 384, 92, 16);
+
+    backverbMixSlider.setBounds (344, 412, 92, 86);
+    backverbMixLabel.setBounds (334, 516, 112, 16);
+
+    // MORPH / MASTER (3 knobs + labels)
+    morphSlider.setBounds (594, 276, 96, 88);
+    morphLabel.setBounds (594, 384, 96, 16);
+
+    dryWetSlider.setBounds (538, 412, 92, 86);
+    dryWetLabel.setBounds (538, 516, 92, 16);
+
+    outputSlider.setBounds (654, 412, 92, 86);
+    outputLabel.setBounds (654, 516, 92, 16);
 }
