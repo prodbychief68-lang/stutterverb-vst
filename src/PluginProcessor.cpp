@@ -192,11 +192,6 @@ void StutterVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     }
 }
 
-bool StutterVerbAudioProcessor::hasEditor() const
-{
-    return true;
-}
-
 juce::AudioProcessorEditor* StutterVerbAudioProcessor::createEditor()
 {
     return new StutterVerbAudioProcessorEditor (*this);
