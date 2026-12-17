@@ -1,6 +1,6 @@
-﻿#pragma once
+#pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
+#include <atomic>
 
 class StutterVerbAudioProcessor : public juce::AudioProcessor
 {
@@ -9,23 +9,24 @@ public:
     ~StutterVerbAudioProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
+
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "STUTTERVERB"; }
+    const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    double getTailLengthSeconds() const override { return 0.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    const juce::String getProgramName (int index) override { return index == 0 ? "Default" : ""; }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -33,26 +34,22 @@ public:
 
     void startCapture();
     void triggerPlayPreview();
-    bool isCapturing() const { return capturing.load(); }
+    bool isCapturing() const noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    double currentSampleRate = 44100.0;
+    double phaseAccumulator = 0.0;
+
     juce::AudioBuffer<float> captureBuffer;
     int captureWritePos = 0;
-    int capturedLength = 0;
+    int previewPlayPos = 0;
+
     std::atomic<bool> capturing { false };
-    std::atomic<bool> playingPreview { false };
-    int playReadPos = 0;
-
-    juce::AudioBuffer<float> backverbBuffer;
-    juce::dsp::Reverb reverb;
-    juce::dsp::Reverb::Parameters reverbParams;
-
-    double currentSampleRate = 44100.0;
-    int stutterCounter = 0;
+    std::atomic<bool> previewActive { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StutterVerbAudioProcessor)
 };
